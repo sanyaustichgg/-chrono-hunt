@@ -57,7 +57,7 @@ end
 local balance=words("TextLabel","Economy",gui,"",off(10,8),off(153,36),ink,paper)
 local book=button("Collection",gui,"Коллекция",off(172,8),off(135,36))
 local hint=words("TextLabel","Hint",gui,"",box(.5,-135,1,-39),off(270,32),ink,paper,13)
-local idle=if game:GetService("UserInputService").TouchEnabled then "Коснитесь яйца, чтобы забросить гарпун" else "Наведите гарпун на яйцо и нажмите ЛКМ"
+local idle=if game:GetService("UserInputService").TouchEnabled then "В зелёной зоне коснитесь экрана: старт и стоп скиллчека" else "В зелёной зоне кликните: старт и стоп скиллчека"
 local counter=0
 local Journal={}
 function Journal.hint(str)
@@ -353,7 +353,8 @@ function Journal.hatch(item)
 	rollScale.Scale=1
 	skip.Text="Ускорить"
 	local spec=cfg.Species[item.Species]
-	local zone=if spec.Biome=="Ice" then cfg.Biomes[2] else cfg.Biomes[1]
+	local zone=cfg.Biomes[1]
+	for _,z in cfg.Biomes do if z.Id==spec.Biome then zone=z end end
 	local shell=models.egg(nil,CFrame.identity,if item.FireEgg then rgb(255,89,29) else zone.Shell)
 	stage=Instance.new("Frame",reveal)
 	stage.Name="RevealEffects"

@@ -26,8 +26,13 @@ function Loot.distribution(biome, luck, fire)
 	return rows
 end
 
-function Loot.roll(biome, fire)
-	local luck = weighted(cfg.Luck)[1]
+-- boost (скиллчек) умножает веса множителей удачи выше ×1.
+function Loot.roll(biome, fire, boost)
+	local luckRows = {}
+	for _,row in cfg.Luck do
+		table.insert(luckRows,{row[1], if row[1] > 1 then row[2]*(boost or 1) else row[2]})
+	end
+	local luck = weighted(luckRows)[1]
 	local row,total = weighted(Loot.distribution(biome,luck,fire))
 	local spec = cfg.Species[row[1]]
 	local size = weighted(cfg.Sizes)

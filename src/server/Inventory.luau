@@ -13,7 +13,7 @@ local function show(folder,item)
 	return entry
 end
 function Inventory.attach(player)
-	local p=profiles[player.UserId] or {Items={},Cash=0,Rate=0,Ice=false}
+	local p=profiles[player.UserId] or {Items={},Cash=0,Rate=0,Strength=0,Tir=1}
 	profiles[player.UserId]=p
 	local base=World.plot(player)
 	online[player]={Profile=p,Base=base}
@@ -25,7 +25,9 @@ function Inventory.attach(player)
 	end
 	player:SetAttribute("Cash",p.Cash)
 	player:SetAttribute("Rate",p.Rate)
-	player:SetAttribute("Ice",p.Ice)
+	player:SetAttribute("Strength",p.Strength)
+	player:SetAttribute("Tir",p.Tir)
+	World.tir(base,p.Tir)
 	folder.Parent=player
 end
 function Inventory.detach(player)
@@ -59,16 +61,34 @@ function Inventory.place(player,id,placed)
 	player.Collection[id]:SetAttribute("Slot",item.Slot)
 	World.display(s.Base,slot,if placed then item else nil)
 end
-function Inventory.buyIce(player)
+function Inventory.strength(player)
 	local s=online[player]
-	if not s or s.Profile.Ice then return end
+	return if s then s.Profile.Strength else 0
+end
+function Inventory.base(player)
+	local s=online[player]
+	return s and s.Base
+end
+-- Секунда на коврике личного тира: сила по уровню тира.
+function Inventory.train(player)
+	local s=online[player]
+	if not s then return end
+	s.Profile.Strength+=cfg.trainGain(s.Profile.Tir)
+	player:SetAttribute("Strength",s.Profile.Strength)
+end
+function Inventory.upgradeTir(player)
+	local s=online[player]
+	if not s then return end
 	local p=s.Profile
-	if p.Cash<cfg.IcePrice then return "Для пропуска нужно "..cfg.IcePrice.." мон." end
-	p.Cash-=cfg.IcePrice
-	p.Ice=true
+	if p.Tir>=cfg.Training.MaxLevel then return "Тир уже на максимуме" end
+	local cost=cfg.trainCost(p.Tir)
+	if p.Cash<cost then return ("Для улучшения нужно %d мон."):format(cost) end
+	p.Cash-=cost
+	p.Tir+=1
 	player:SetAttribute("Cash",p.Cash)
-	player:SetAttribute("Ice",true)
-	return "Ледниковый предел открыт"
+	player:SetAttribute("Tir",p.Tir)
+	World.tir(s.Base,p.Tir)
+	return ("Тир ур. %d • +%d силы/с"):format(p.Tir,cfg.trainGain(p.Tir))
 end
 function Inventory.tick()
 	for player,s in online do

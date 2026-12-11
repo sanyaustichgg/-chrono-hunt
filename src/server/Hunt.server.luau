@@ -11,19 +11,23 @@ local function remote(name)
 	event.Parent=shared
 	return event
 end
-local shot=remote("Shoot")
 local feedback=remote("Feedback")
 local placement=remote("Placement")
 local finish=remote("FinishHatch")
-local flightEvent=remote("GuidedFlight")
-local steer=remote("Steer")
-local gate=World.build()
+local throwEvent=remote("Throw")
+local pickEvent=remote("Pick")
+local view=remote("HookView")
+local aimEvent=remote("Aim")
+local upgradeEvent=remote("UpgradeTir")
+World.build()
 local eggs={}
 local busy={}
 local pending={}
 local lastPlacement={}
+local hovering={}
+local aiming={}
+local lastUpgrade={}
 local rng=Random.new()
-local flights={}
 local function spawnEgg(zone,previous)
 	local positions={}
 	for x=-24,24,8 do
@@ -69,6 +73,9 @@ Players.PlayerRemoving:Connect(function(player)
 	if pending[player] then award(player,pending[player]) end
 	Inventory.detach(player)
 	busy[player]=nil
+	hovering[player]=nil
+	aiming[player]=nil
+	lastUpgrade[player]=nil
 	lastPlacement[player]=nil
 end)
 placement.OnServerEvent:Connect(function(player,id,placed)
@@ -77,43 +84,27 @@ placement.OnServerEvent:Connect(function(player,id,placed)
 	local msg=Inventory.place(player,id,placed)
 	if msg then feedback:FireClient(player,"hint",msg) end
 end)
-gate.Triggered:Connect(function(player)
-	local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if not root or (root.Position-World.gate.Position).Magnitude>16 then return end
-	local msg=Inventory.buyIce(player)
-	if msg then feedback:FireClient(player,"hint",msg) end
-end)
 
-steer.OnServerEvent:Connect(function(player,input)
-	local state=flights[player]
-	if not state or typeof(input)~="Vector2" or not(input.Magnitude<=1.01) then return end
-	local now=time()
-	if now-state.Last<cfg.Guided.InputInterval*.72 then return end
-	state.Last=now
-	state.Input=input
-end)
-
-local function reserve(player,hit)
-	local egg=hit and hit.Instance.Parent
+-- Выбор яйца, пока крюк висит над локацией. Яйцо достаётся первому подтверждённому выбору.
+pickEvent.OnServerEvent:Connect(function(player,egg)
+	local state=hovering[player]
+	if not state or state.Egg or typeof(egg)~="Instance" then return end
 	local slot=eggs[egg]
-	if slot and slot.Zone.Id=="Ice" and not player:GetAttribute("Ice") then
-		feedback:FireClient(player,"hint","Пропуск в ледник продаётся у границы")
-		return nil,nil
+	if not slot then
+		if egg.Name=="Egg" then feedback:FireClient(player,"hint","Это яйцо уже забрали") end
+		return
 	end
-	if slot then
-		eggs[egg]=nil
-		return egg,slot
-	end
-	return nil,nil
-end
+	if slot.Zone~=state.Zone then return end
+	eggs[egg]=nil
+	state.Egg=egg
+	state.Slot=slot
+end)
 
-local function deliver(player,tool,endpoint,egg,slot,guided)
-	local ok=Harpoon.cast(tool,endpoint,egg,guided)
-	if not slot then return end
+local function deliver(player,egg,slot,ok,boost)
 	egg:Destroy()
 	task.delay(cfg.Respawn,spawnEgg,slot.Zone,slot.Position)
 	if ok and player.Parent==Players then
-		local item=Loot.roll(slot.Zone.Id,slot.Fire)
+		local item=Loot.roll(slot.Zone.Id,slot.Fire,boost)
 		item.FireEgg=slot.Fire
 		pending[player]=item
 		feedback:FireClient(player,"hatch",item)
@@ -121,45 +112,112 @@ local function deliver(player,tool,endpoint,egg,slot,guided)
 	end
 end
 
-shot.OnServerEvent:Connect(function(player,point)
-	if typeof(point)~="Vector3" or not(point.Magnitude<1e6) or busy[player] or pending[player] then return end
+local function inZone(player)
 	local char=player.Character
-	local head=char and char:FindFirstChild("Head")
+	local root=char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return false end
+	local z=cfg.ThrowZone
+	return math.abs(root.Position.X-z.X)<=z.Width/2+1 and math.abs(root.Position.Z-z.Z)<=z.Depth/2+1
+end
+local function armed(player)
+	local char=player.Character
 	local tool=char and char:FindFirstChild("Гарпун")
 	local human=char and char:FindFirstChildOfClass("Humanoid")
-	if not head or not human or human.Health<=0 or not tool or not tool:FindFirstChild("Handle") then return end
-	local delta=point-head.Position
-	if delta.Magnitude<.01 then return end
-	busy[player]=true
-	local params=RaycastParams.new()
-	params.FilterType=Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances={char}
-	if cfg.CaptureMode=="Guided" then
-		local hit=Harpoon.guide(player,tool,human,head.Position,delta.Unit,params,flightEvent,flights)
-		local egg,slot=reserve(player,hit)
-		flightEvent:FireClient(player,"end",slot~=nil)
-		if slot then deliver(player,tool,hit.Position,egg,slot,true) end
-		task.wait(cfg.Reload)
-		busy[player]=nil
+	if not human or human.Health<=0 or not tool or not tool:FindFirstChild("Handle") then return nil end
+	return tool
+end
+-- Старт скиллчека: сервер выбирает центр зелёной зоны и засекает время.
+aimEvent.OnServerEvent:Connect(function(player)
+	if busy[player] or pending[player] or not armed(player) then view:FireClient(player,"cancel") return end
+	if not inZone(player) then
+		view:FireClient(player,"cancel")
+		feedback:FireClient(player,"hint","Встаньте в зелёную зону броска")
 		return
 	end
-	local direction=delta.Unit*math.min(cfg.Range,delta.Magnitude+.6)
-	local hit=workspace:Raycast(head.Position,direction,params)
-	local egg,slot=reserve(player,hit)
-	local endpoint=if hit then hit.Position else head.Position+direction
-	deliver(player,tool,endpoint,egg,slot,false)
+	local s=cfg.Skill
+	local margin=s.Red+s.Green/2+.03
+	local center=margin+rng:NextNumber()*(1-2*margin)
+	aiming[player]={Start=time(),Center=center}
+	view:FireClient(player,"aim",center)
+end)
+-- Позиция, которую клиент мог видеть: ищем её в окне задержки, иначе берём серверную.
+local function verified(claimed,elapsed)
+	local s=cfg.Skill
+	elapsed=math.min(elapsed,s.Timeout+s.Tolerance)
+	local fallback=cfg.pointer(math.min(elapsed-.08,s.Timeout))
+	if typeof(claimed)~="number" or claimed~=claimed then return fallback end
+	for t=math.max(0,elapsed-s.Tolerance),math.min(elapsed,s.Timeout+.05),.01 do
+		if math.abs(cfg.pointer(t)-claimed)<=.025 then return math.clamp(claimed,0,1) end
+	end
+	return fallback
+end
+throwEvent.OnServerEvent:Connect(function(player,claimed)
+	local aim=aiming[player]
+	aiming[player]=nil
+	if not aim or busy[player] or pending[player] or not inZone(player) then return end
+	local tool=armed(player)
+	if not tool then return end
+	busy[player]=true
+	local pos=verified(claimed,time()-aim.Start)
+	local grade=cfg.grade(pos,aim.Center)
+	local distance=cfg.range(Inventory.strength(player))*grade.Distance
+	local zone=cfg.landing(distance)
+	local hover=Vector3.new(0,cfg.Throw.Height,zone.Z)
+	view:FireClient(player,"grade",pos,grade.Name,grade.Distance)
+	local hook=Harpoon.launch(tool,hover)
+	if hook then
+		local state={Zone=zone}
+		hovering[player]=state
+		view:FireClient(player,"hover",zone.Id,hover,cfg.Throw.Hover)
+		local deadline=time()+cfg.Throw.Hover
+		local held=Harpoon.hover(hook,function()
+			return state.Egg~=nil or time()>=deadline or player.Parent~=Players
+		end)
+		hovering[player]=nil
+		view:FireClient(player,"end",state.Egg~=nil)
+		local ok=false
+		if held then ok=Harpoon.retrieve(hook,state.Egg) else hook.destroy() end
+		if state.Egg then deliver(player,state.Egg,state.Slot,ok,grade.Luck) end
+		if held and not state.Egg and player.Parent==Players then
+			feedback:FireClient(player,"hint","Крюк вернулся пустым")
+		end
+	else
+		view:FireClient(player,"end",false)
+	end
 	task.wait(cfg.Reload)
 	busy[player]=nil
 end)
+upgradeEvent.OnServerEvent:Connect(function(player)
+	if time()-(lastUpgrade[player] or -1)<.2 then return end
+	lastUpgrade[player]=time()
+	local msg=Inventory.upgradeTir(player)
+	if msg then feedback:FireClient(player,"hint",msg) end
+end)
+
+-- Личный тир: стоя на своём коврике, игрок каждую секунду получает силу по уровню тира.
+local function training(player)
+	local char=player.Character
+	local root=char and char:FindFirstChild("HumanoidRootPart")
+	local base=Inventory.base(player)
+	if not root or not base then return end
+	local offset=base.Mat.CFrame:PointToObjectSpace(root.Position)
+	if math.abs(offset.X)<=base.Mat.Size.X/2+.5 and math.abs(offset.Z)<=base.Mat.Size.Z/2+.5 and offset.Y<7 then
+		return base.Target
+	end
+end
 task.spawn(function()
 	while task.wait(1) do
 		Inventory.tick()
 		for _,p in Players:GetPlayers() do
-			local ch=p.Character
-			local root=ch and ch:FindFirstChild("HumanoidRootPart")
-			if root and root.Position.Z < -89 and not p:GetAttribute("Ice") then
-				ch:PivotTo(CFrame.new(4,4,-78))
-				feedback:FireClient(p,"hint","Откройте проход у голубого столба • "..cfg.IcePrice.." мон.")
+			local target=training(p)
+			if target then
+				Inventory.train(p)
+				local tool=p.Character:FindFirstChild("Гарпун")
+				if tool and not busy[p] then Harpoon.practice(tool,target) end
+			end
+			local root=p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			if root and root.Position.Z<cfg.Throw.OriginZ-3 then
+				p.Character:PivotTo(CFrame.new(0,4,9))
 			end
 		end
 	end
