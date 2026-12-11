@@ -1,0 +1,26 @@
+{
+  "name": "Chrono Hunt",
+  "tree": {
+    "$className": "DataModel",
+    "Workspace": {
+      "$className": "Workspace"
+    },
+    "ReplicatedStorage": {
+      "Chrono": {
+        "$path": "src/shared"
+      }
+    },
+    "ServerScriptService": {
+      "Chrono": {
+        "$path": "src/server"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Chrono": {
+          "$path": "src/client"
+        }
+      }
+    }
+  }
+}
